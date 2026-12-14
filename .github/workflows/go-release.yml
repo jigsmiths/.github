@@ -1,0 +1,169 @@
+name: Go release
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "next: tag what the commits call for. force: tag a patch even for ci or chore commits. republish: publish the latest tag again, after a failed release"
+        type: string
+        default: next
+      ref:
+        description: Commit to release; empty uses the commit the caller runs on
+        type: string
+        default: ""
+      snapshot:
+        description: Build everything with GoReleaser but tag and publish nothing
+        type: boolean
+        default: false
+      node-version:
+        type: string
+        default: "24"
+      docker:
+        description: Set up Buildx and QEMU and log in to ghcr.io
+        type: boolean
+        default: true
+      build:
+        description: Extra shell command to run after the frontend build, before GoReleaser
+        type: string
+        default: ""
+    secrets:
+      homebrew-tap-token:
+        required: false
+    outputs:
+      tag:
+        description: The tag released; empty when nothing was released
+        value: ${{ jobs.release.outputs.tag }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Install svu
+        run: GOTOOLCHAIN=auto go install github.com/caarlos0/svu/v3@v3.4.4 # svu may need a newer Go than go.mod
+
+      - name: Tag the next version, if the commits call for one
+        id: tag
+        env:
+          MODE: ${{ inputs.mode }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: |
+          case "$MODE" in
+            next | force | republish) ;;
+            *) echo "Unknown mode: $MODE"; exit 1 ;;
+          esac
+          if [ "$SNAPSHOT" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          current=$(svu current)
+          if [ "$MODE" = republish ]; then
+            if ! git rev-parse -q --verify "refs/tags/$current" > /dev/null; then
+              echo "No tag to release yet"
+              exit 1
+            fi
+            git checkout -q "$current"
+            echo "tag=$current" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/$current" > /dev/null &&
+            [ "$(git rev-parse HEAD)" = "$(git rev-parse "$current^{commit}")" ]; then
+            echo "Nothing merged since $current"
+            exit 0
+          fi
+          case "$MODE" in
+            next) next=$(svu next --v0) ;;
+            force) next=$(svu next --v0 --always) ;;
+          esac
+          if [ "$next" = "$current" ]; then
+            echo "No release needed (current: $current)"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$next"
+          git push origin "$next"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Detect frontend
+        id: web
+        if: steps.tag.outputs.run == 'true'
+        run: |
+          if [ ! -f web/package.json ]; then
+            echo "manager=" >> "$GITHUB_OUTPUT"
+          elif [ -f web/yarn.lock ]; then
+            echo "manager=yarn" >> "$GITHUB_OUTPUT"
+            echo "lockfile=web/yarn.lock" >> "$GITHUB_OUTPUT"
+          else
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+            echo "lockfile=web/package-lock.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.web.outputs.manager != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ steps.web.outputs.manager }}
+          cache-dependency-path: ${{ steps.web.outputs.lockfile }}
+
+      - name: Build frontend
+        if: steps.web.outputs.manager != ''
+        working-directory: web
+        env:
+          MANAGER: ${{ steps.web.outputs.manager }}
+        run: |
+          if [ "$MANAGER" = yarn ]; then
+            yarn install --frozen-lockfile
+          else
+            npm ci
+          fi
+          npm run build
+
+      - name: Extra build
+        if: steps.tag.outputs.run == 'true' && inputs.build != ''
+        env:
+          BUILD: ${{ inputs.build }}
+        run: bash -c "$BUILD"
+
+      - name: Restore tracked files the builds deleted
+        if: steps.tag.outputs.run == 'true'
+        run: git ls-files --deleted -z | xargs -0 -r git checkout --
+
+      - uses: docker/setup-qemu-action@v4
+        if: steps.tag.outputs.run == 'true' && inputs.docker
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.tag.outputs.run == 'true' && inputs.docker
+
+      - uses: docker/login-action@v4
+        if: steps.tag.outputs.run == 'true' && inputs.docker && !inputs.snapshot
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: goreleaser/goreleaser-action@v7
+        if: steps.tag.outputs.run == 'true'
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: ${{ inputs.snapshot && 'release --snapshot --clean --skip=publish' || 'release --clean' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.homebrew-tap-token }}
