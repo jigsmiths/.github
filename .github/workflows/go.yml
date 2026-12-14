@@ -1,0 +1,73 @@
+name: Go
+
+on:
+  workflow_call:
+    inputs:
+      web-artifact:
+        description: Artifact to download into web/dist before building
+        type: string
+        default: ""
+      os:
+        description: JSON list of runners; lint runs on ubuntu-latest only
+        type: string
+        default: '["ubuntu-latest"]'
+      golangci-lint-version:
+        type: string
+        default: latest
+      race:
+        type: boolean
+        default: false
+      vuln:
+        description: Run govulncheck
+        type: boolean
+        default: false
+      codecov:
+        description: Upload coverage to Codecov; the caller must grant id-token write
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: go-${{ github.repository }}-${{ matrix.os }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@v8
+        if: inputs.web-artifact != ''
+        with:
+          name: ${{ inputs.web-artifact }}
+          path: web/dist
+
+      - uses: golangci/golangci-lint-action@v9
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          version: ${{ inputs.golangci-lint-version }}
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test ${{ inputs.race && '-race' || '' }} ${{ inputs.codecov && '-coverprofile=coverage.out' || '' }} ./...
+
+      - name: Vulnerability check
+        if: inputs.vuln
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - uses: codecov/codecov-action@v7
+        if: inputs.codecov
+        with:
+          files: coverage.out
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: false

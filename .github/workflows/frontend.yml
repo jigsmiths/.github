@@ -1,0 +1,76 @@
+name: Frontend
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: web
+      node-version:
+        type: string
+        default: "24"
+      audit:
+        description: Fail on high or critical advisories in production dependencies (npm only)
+        type: boolean
+        default: false
+      artifact:
+        description: Upload dist under this name; empty uploads nothing
+        type: string
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: frontend-${{ github.repository }}-${{ inputs.working-directory }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Detect package manager
+        id: pm
+        run: |
+          if [ -f yarn.lock ]; then
+            echo "manager=yarn" >> "$GITHUB_OUTPUT"
+            echo "lockfile=yarn.lock" >> "$GITHUB_OUTPUT"
+          else
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+            echo "lockfile=package-lock.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ steps.pm.outputs.manager }}
+          cache-dependency-path: ${{ inputs.working-directory }}/${{ steps.pm.outputs.lockfile }}
+
+      - name: Install
+        run: |
+          if [ "${{ steps.pm.outputs.manager }}" = yarn ]; then
+            yarn install --frozen-lockfile
+          else
+            npm ci
+          fi
+
+      - name: Check
+        run: npm run --if-present check
+
+      - name: Test
+        run: npm run --if-present test
+
+      - name: Build
+        run: npm run build
+
+      - name: Audit production dependencies
+        if: inputs.audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.artifact != ''
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ inputs.working-directory }}/dist
+          if-no-files-found: error
