@@ -4,11 +4,11 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: "next: tag what the commits call for. force: tag a patch even for ci or chore commits. republish: publish the latest tag again, after a failed release"
+        description: "next (or empty): tag what the commits call for. force: tag a patch even for ci or chore commits. republish: publish the latest tag again, after a failed release"
         type: string
         default: next
       ref:
-        description: Commit to release; empty uses the commit the caller runs on
+        description: Commit to release; empty uses the commit CI tested, or the commit the caller runs on
         type: string
         default: ""
       snapshot:
@@ -36,17 +36,21 @@ on:
 
 jobs:
   release:
+    if: >-
+      inputs.snapshot || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')))
     runs-on: ubuntu-latest
     concurrency:
-      group: release-${{ github.repository }}
-      cancel-in-progress: false
+      group: ${{ inputs.snapshot && format('release-snapshot-{0}-{1}', github.repository, github.event.pull_request.number || github.run_id) || format('release-{0}', github.repository) }}
+      cancel-in-progress: ${{ inputs.snapshot }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-go@v7
         with:
@@ -59,7 +63,7 @@ jobs:
       - name: Tag the next version, if the commits call for one
         id: tag
         env:
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || 'next' }}
           SNAPSHOT: ${{ inputs.snapshot }}
         run: |
           case "$MODE" in
