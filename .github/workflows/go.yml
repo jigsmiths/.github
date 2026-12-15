@@ -25,6 +25,10 @@ on:
         description: Upload coverage to Codecov; the caller must grant id-token write
         type: boolean
         default: false
+      test-timeout:
+        description: go test -timeout, such as 3m, so a hung test fails with its goroutines dumped; go's default when empty
+        type: string
+        default: ""
 
 jobs:
   test:
@@ -59,7 +63,7 @@ jobs:
         run: go build ./...
 
       - name: Test
-        run: go test ${{ inputs.race && '-race' || '' }} ${{ inputs.codecov && '-coverpkg=./... -coverprofile=coverage.out' || '' }} ./...
+        run: go test ${{ inputs.race && '-race' || '' }} ${{ inputs.test-timeout && format('-timeout {0}', inputs.test-timeout) || '' }} ${{ inputs.codecov && '-coverpkg=./... -coverprofile=coverage.out' || '' }} ./...
 
       - name: Vulnerability check
         if: inputs.vuln
