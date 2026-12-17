@@ -37,7 +37,8 @@ on:
 jobs:
   release:
     if: >-
-      inputs.snapshot || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      inputs.snapshot || (github.ref == 'refs/heads/main' && !github.event.repository.is_template &&
+      (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push')))
     runs-on: ubuntu-latest
