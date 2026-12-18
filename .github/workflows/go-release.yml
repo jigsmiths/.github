@@ -55,11 +55,11 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
           check-latest: true
 
       - name: Install svu
-        run: GOTOOLCHAIN=auto go install github.com/caarlos0/svu/v3@v3.4.4 # svu may need a newer Go than go.mod
+        run: go install github.com/caarlos0/svu/v3@v3.4.4
 
       - name: Tag the next version, if the commits call for one
         id: tag
